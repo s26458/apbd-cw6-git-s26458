@@ -114,4 +114,144 @@ public class AppointmentService
             SpecializationName = reader.GetString(reader.GetOrdinal("SpecializationName"))
         };
     }
+
+    public async Task<AppointmentCreateResult> CreateAppointmentAsync(CreateAppointmentRequestDto request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Reason))
+        {
+            return new AppointmentCreateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Reason is required."
+            };
+        }
+
+        if (request.Reason.Length > 250)
+        {
+            return new AppointmentCreateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Reason cannot exceed 250 characters."
+            };
+        }
+
+        if (request.AppointmentDate < DateTime.UtcNow)
+        {
+            return new AppointmentCreateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Appointment date cannot be in the past."
+            };
+        }
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        var patientActive = await IsPatientActiveAsync(connection, request.IdPatient);
+        if (patientActive is false)
+        {
+            return new AppointmentCreateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = $"Patient with id {request.IdPatient} does not exist or is not active."
+            };
+        }
+
+        var doctorActive = await IsDoctorActiveAsync(connection, request.IdDoctor);
+        if (doctorActive is false)
+        {
+            return new AppointmentCreateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = $"Doctor with id {request.IdDoctor} does not exist or is not active."
+            };
+        }
+
+        if (await HasDoctorScheduleConflictAsync(connection, request.IdDoctor, request.AppointmentDate))
+        {
+            return new AppointmentCreateResult
+            {
+                ErrorType = "Conflict",
+                ErrorMessage = "The doctor already has a scheduled appointment at this time."
+            };
+        }
+
+        await using var insertCommand = new SqlCommand("""
+            INSERT INTO dbo.Appointments (IdPatient, IdDoctor, AppointmentDate, Status, Reason)
+            OUTPUT INSERTED.IdAppointment
+            VALUES (@IdPatient, @IdDoctor, @AppointmentDate, N'Scheduled', @Reason);
+            """, connection);
+
+        insertCommand.Parameters.Add("@IdPatient", SqlDbType.Int).Value = request.IdPatient;
+        insertCommand.Parameters.Add("@IdDoctor", SqlDbType.Int).Value = request.IdDoctor;
+        insertCommand.Parameters.Add("@AppointmentDate", SqlDbType.DateTime2).Value = request.AppointmentDate;
+        insertCommand.Parameters.Add("@Reason", SqlDbType.NVarChar, 250).Value = request.Reason;
+
+        var newId = (int)(await insertCommand.ExecuteScalarAsync() ?? throw new InvalidOperationException("Failed to create appointment."));
+
+        var appointment = await GetAppointmentByIdAsync(newId);
+        return new AppointmentCreateResult { Appointment = appointment };
+    }
+
+    private static async Task<bool?> IsPatientActiveAsync(SqlConnection connection, int idPatient)
+    {
+        await using var command = new SqlCommand("""
+            SELECT IsActive
+            FROM dbo.Patients
+            WHERE IdPatient = @IdPatient;
+            """, connection);
+
+        command.Parameters.Add("@IdPatient", SqlDbType.Int).Value = idPatient;
+
+        var result = await command.ExecuteScalarAsync();
+        if (result is null)
+        {
+            return false;
+        }
+
+        return (bool)result;
+    }
+
+    private static async Task<bool?> IsDoctorActiveAsync(SqlConnection connection, int idDoctor)
+    {
+        await using var command = new SqlCommand("""
+            SELECT IsActive
+            FROM dbo.Doctors
+            WHERE IdDoctor = @IdDoctor;
+            """, connection);
+
+        command.Parameters.Add("@IdDoctor", SqlDbType.Int).Value = idDoctor;
+
+        var result = await command.ExecuteScalarAsync();
+        if (result is null)
+        {
+            return false;
+        }
+
+        return (bool)result;
+    }
+
+    private static async Task<bool> HasDoctorScheduleConflictAsync(
+        SqlConnection connection,
+        int idDoctor,
+        DateTime appointmentDate,
+        int? excludeAppointmentId = null)
+    {
+        await using var command = new SqlCommand("""
+            SELECT 1
+            FROM dbo.Appointments
+            WHERE IdDoctor = @IdDoctor
+              AND AppointmentDate = @AppointmentDate
+              AND Status = N'Scheduled'
+              AND (@ExcludeAppointmentId IS NULL OR IdAppointment <> @ExcludeAppointmentId);
+            """, connection);
+
+        command.Parameters.Add("@IdDoctor", SqlDbType.Int).Value = idDoctor;
+        command.Parameters.Add("@AppointmentDate", SqlDbType.DateTime2).Value = appointmentDate;
+        command.Parameters.Add("@ExcludeAppointmentId", SqlDbType.Int).Value =
+            excludeAppointmentId.HasValue ? excludeAppointmentId.Value : DBNull.Value;
+
+        var result = await command.ExecuteScalarAsync();
+        return result is not null;
+    }
 }

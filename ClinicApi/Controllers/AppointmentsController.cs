@@ -35,4 +35,26 @@ public class AppointmentsController : ControllerBase
 
         return Ok(appointment);
     }
+
+    [HttpPost]
+    public async Task<ActionResult<AppointmentDetailsDto>> CreateAppointment(
+        [FromBody] CreateAppointmentRequestDto request)
+    {
+        var result = await _appointmentService.CreateAppointmentAsync(request);
+
+        if (result.ErrorType == "BadRequest")
+        {
+            return BadRequest(new ErrorResponseDto { Message = result.ErrorMessage! });
+        }
+
+        if (result.ErrorType == "Conflict")
+        {
+            return Conflict(new ErrorResponseDto { Message = result.ErrorMessage! });
+        }
+
+        return CreatedAtAction(
+            nameof(GetAppointment),
+            new { idAppointment = result.Appointment!.IdAppointment },
+            result.Appointment);
+    }
 }
