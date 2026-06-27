@@ -311,6 +311,41 @@ public class AppointmentService
         return new AppointmentUpdateResult { Appointment = appointment };
     }
 
+    public async Task<AppointmentDeleteResult> DeleteAppointmentAsync(int idAppointment)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        var existing = await GetAppointmentCoreAsync(connection, idAppointment);
+        if (existing is null)
+        {
+            return new AppointmentDeleteResult
+            {
+                ErrorType = "NotFound",
+                ErrorMessage = $"Appointment with id {idAppointment} was not found."
+            };
+        }
+
+        if (existing.Value.Status == "Completed")
+        {
+            return new AppointmentDeleteResult
+            {
+                ErrorType = "Conflict",
+                ErrorMessage = "Completed appointments cannot be deleted."
+            };
+        }
+
+        await using var deleteCommand = new SqlCommand("""
+            DELETE FROM dbo.Appointments
+            WHERE IdAppointment = @IdAppointment;
+            """, connection);
+
+        deleteCommand.Parameters.Add("@IdAppointment", SqlDbType.Int).Value = idAppointment;
+        await deleteCommand.ExecuteNonQueryAsync();
+
+        return new AppointmentDeleteResult();
+    }
+
     private static bool IsValidStatus(string status) =>
         status is "Scheduled" or "Completed" or "Cancelled";
 

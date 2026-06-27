@@ -82,4 +82,22 @@ public class AppointmentsController : ControllerBase
 
         return Ok(result.Appointment);
     }
+
+    [HttpDelete("{idAppointment:int}")]
+    public async Task<IActionResult> DeleteAppointment(int idAppointment)
+    {
+        var result = await _appointmentService.DeleteAppointmentAsync(idAppointment);
+
+        if (result.ErrorType == "NotFound")
+        {
+            return NotFound(new ErrorResponseDto { Message = result.ErrorMessage! });
+        }
+
+        if (result.ErrorType == "Conflict")
+        {
+            return Conflict(new ErrorResponseDto { Message = result.ErrorMessage! });
+        }
+
+        return NoContent();
+    }
 }
