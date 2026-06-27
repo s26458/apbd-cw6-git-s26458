@@ -193,6 +193,150 @@ public class AppointmentService
         return new AppointmentCreateResult { Appointment = appointment };
     }
 
+    public async Task<AppointmentUpdateResult> UpdateAppointmentAsync(
+        int idAppointment,
+        UpdateAppointmentRequestDto request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Reason))
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Reason is required."
+            };
+        }
+
+        if (request.Reason.Length > 250)
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Reason cannot exceed 250 characters."
+            };
+        }
+
+        if (!IsValidStatus(request.Status))
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Status must be one of: Scheduled, Completed, Cancelled."
+            };
+        }
+
+        if (request.InternalNotes?.Length > 500)
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Internal notes cannot exceed 500 characters."
+            };
+        }
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        var existing = await GetAppointmentCoreAsync(connection, idAppointment);
+        if (existing is null)
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "NotFound",
+                ErrorMessage = $"Appointment with id {idAppointment} was not found."
+            };
+        }
+
+        if (existing.Value.Status == "Completed" && existing.Value.AppointmentDate != request.AppointmentDate)
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = "Cannot change the appointment date of a completed appointment."
+            };
+        }
+
+        var patientActive = await IsPatientActiveAsync(connection, request.IdPatient);
+        if (patientActive is false)
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = $"Patient with id {request.IdPatient} does not exist or is not active."
+            };
+        }
+
+        var doctorActive = await IsDoctorActiveAsync(connection, request.IdDoctor);
+        if (doctorActive is false)
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "BadRequest",
+                ErrorMessage = $"Doctor with id {request.IdDoctor} does not exist or is not active."
+            };
+        }
+
+        if (request.Status == "Scheduled"
+            && await HasDoctorScheduleConflictAsync(connection, request.IdDoctor, request.AppointmentDate, idAppointment))
+        {
+            return new AppointmentUpdateResult
+            {
+                ErrorType = "Conflict",
+                ErrorMessage = "The doctor already has a scheduled appointment at this time."
+            };
+        }
+
+        await using var updateCommand = new SqlCommand("""
+            UPDATE dbo.Appointments
+            SET IdPatient = @IdPatient,
+                IdDoctor = @IdDoctor,
+                AppointmentDate = @AppointmentDate,
+                Status = @Status,
+                Reason = @Reason,
+                InternalNotes = @InternalNotes
+            WHERE IdAppointment = @IdAppointment;
+            """, connection);
+
+        updateCommand.Parameters.Add("@IdAppointment", SqlDbType.Int).Value = idAppointment;
+        updateCommand.Parameters.Add("@IdPatient", SqlDbType.Int).Value = request.IdPatient;
+        updateCommand.Parameters.Add("@IdDoctor", SqlDbType.Int).Value = request.IdDoctor;
+        updateCommand.Parameters.Add("@AppointmentDate", SqlDbType.DateTime2).Value = request.AppointmentDate;
+        updateCommand.Parameters.Add("@Status", SqlDbType.NVarChar, 30).Value = request.Status;
+        updateCommand.Parameters.Add("@Reason", SqlDbType.NVarChar, 250).Value = request.Reason;
+        updateCommand.Parameters.Add("@InternalNotes", SqlDbType.NVarChar, 500).Value =
+            string.IsNullOrWhiteSpace(request.InternalNotes) ? DBNull.Value : request.InternalNotes;
+
+        await updateCommand.ExecuteNonQueryAsync();
+
+        var appointment = await GetAppointmentByIdAsync(idAppointment);
+        return new AppointmentUpdateResult { Appointment = appointment };
+    }
+
+    private static bool IsValidStatus(string status) =>
+        status is "Scheduled" or "Completed" or "Cancelled";
+
+    private static async Task<(string Status, DateTime AppointmentDate)?> GetAppointmentCoreAsync(
+        SqlConnection connection,
+        int idAppointment)
+    {
+        await using var command = new SqlCommand("""
+            SELECT Status, AppointmentDate
+            FROM dbo.Appointments
+            WHERE IdAppointment = @IdAppointment;
+            """, connection);
+
+        command.Parameters.Add("@IdAppointment", SqlDbType.Int).Value = idAppointment;
+
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+        {
+            return null;
+        }
+
+        return (
+            reader.GetString(reader.GetOrdinal("Status")),
+            reader.GetDateTime(reader.GetOrdinal("AppointmentDate")));
+    }
+
     private static async Task<bool?> IsPatientActiveAsync(SqlConnection connection, int idPatient)
     {
         await using var command = new SqlCommand("""

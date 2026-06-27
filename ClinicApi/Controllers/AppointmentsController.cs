@@ -57,4 +57,29 @@ public class AppointmentsController : ControllerBase
             new { idAppointment = result.Appointment!.IdAppointment },
             result.Appointment);
     }
+
+    [HttpPut("{idAppointment:int}")]
+    public async Task<ActionResult<AppointmentDetailsDto>> UpdateAppointment(
+        int idAppointment,
+        [FromBody] UpdateAppointmentRequestDto request)
+    {
+        var result = await _appointmentService.UpdateAppointmentAsync(idAppointment, request);
+
+        if (result.ErrorType == "NotFound")
+        {
+            return NotFound(new ErrorResponseDto { Message = result.ErrorMessage! });
+        }
+
+        if (result.ErrorType == "BadRequest")
+        {
+            return BadRequest(new ErrorResponseDto { Message = result.ErrorMessage! });
+        }
+
+        if (result.ErrorType == "Conflict")
+        {
+            return Conflict(new ErrorResponseDto { Message = result.ErrorMessage! });
+        }
+
+        return Ok(result.Appointment);
+    }
 }
